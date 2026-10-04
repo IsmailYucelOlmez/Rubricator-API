@@ -55,6 +55,7 @@ def test_mmr_replaces_a_near_duplicate_with_a_diverse_result(monkeypatch):
 
 def test_lambda_one_keeps_the_original_top_limit_query_without_vectors(monkeypatch):
     monkeypatch.setattr(settings, "search_mmr_lambda", 1.0)
+    monkeypatch.setattr(settings, "search_dedupe_enabled", False)
     repo = _repo(POOL)
     rows = repo.search_by_embedding([1.0, 0.0], None, limit=2, initial_k=50)
     call = repo._client.calls[0]
@@ -112,6 +113,7 @@ def test_feedback_fetches_the_full_pool_even_when_mmr_is_off(monkeypatch):
 
 def test_no_adjustments_keeps_the_original_small_query(monkeypatch):
     monkeypatch.setattr(settings, "search_mmr_lambda", 1.0)
+    monkeypatch.setattr(settings, "search_dedupe_enabled", False)
     repo = _repo(_ranked_pool())
     repo.search_by_embedding([1.0, 0.0], None, limit=16, initial_k=50, score_adjustments=None)
     assert repo._client.calls[0]["limit"] == 16
@@ -168,3 +170,49 @@ def test_feedback_changes_which_diverse_book_mmr_picks(monkeypatch):
         [1.0, 0.0], None, limit=2, initial_k=50, score_adjustments={"4": 0.12}
     )
     assert [row["isbn13"] for row in with_votes] == ["1", "4"]
+
+
+def _titled(isbn, score, title, authors="A", vector=None):
+    point = _point(isbn, score, vector)
+    point.payload.update(title=title, authors=authors)
+    return point
+
+
+def test_dedupe_fetches_the_full_pool_without_vectors_when_mmr_is_off(monkeypatch):
+    monkeypatch.setattr(settings, "search_mmr_lambda", 1.0)
+    repo = _repo(_ranked_pool())
+    repo.search_by_embedding([1.0, 0.0], None, limit=16, initial_k=50)
+    call = repo._client.calls[0]
+    assert call["limit"] == 50
+    assert call["with_vectors"] is False
+
+
+def test_dedupe_replaces_a_repeat_listing_with_the_next_book(monkeypatch):
+    monkeypatch.setattr(settings, "search_mmr_lambda", 1.0)
+    pool = [
+        _titled("1", 0.95, "Çalışma Yaşamında Motivasyon", "Aşkın Keser"),
+        _titled("2", 0.94, "Çalışma Yaşamında Motivasyon", "Aşkın Keser;X"),
+        _titled("3", 0.90, "Atomik Alışkanlıklar", "James Clear"),
+    ]
+    rows = _repo(pool).search_by_embedding([1.0, 0.0], None, limit=2, initial_k=50)
+    assert [row["isbn13"] for row in rows] == ["1", "3"]
+
+
+def test_dedupe_runs_before_mmr(monkeypatch):
+    monkeypatch.setattr(settings, "search_mmr_lambda", 0.5)
+    pool = [
+        _titled("1", 0.95, "Kitap", vector=[1.0, 0.0]),
+        _titled("2", 0.94, "KİTAP (Ciltli)", vector=[0.0, 1.0]),  # same book, other edition
+        _titled("3", 0.80, "Başka", vector=[0.0, 1.0]),
+        _titled("4", 0.70, "Diğer", vector=[1.0, 1.0]),
+    ]
+    rows = _repo(pool).search_by_embedding([1.0, 0.0], None, limit=2, initial_k=50)
+    assert [row["isbn13"] for row in rows] == ["1", "3"]
+
+
+def test_dedupe_off_keeps_repeat_listings(monkeypatch):
+    monkeypatch.setattr(settings, "search_mmr_lambda", 1.0)
+    monkeypatch.setattr(settings, "search_dedupe_enabled", False)
+    pool = [_titled("1", 0.95, "Aynı"), _titled("2", 0.94, "Aynı"), _titled("3", 0.9, "Başka")]
+    rows = _repo(pool).search_by_embedding([1.0, 0.0], None, limit=2, initial_k=50)
+    assert [row["isbn13"] for row in rows] == ["1", "2"]

@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     # Book search MMR (Qdrant backend): fetch initial_top_k candidates, diversify down to limit.
     # 1.0 = pure relevance (MMR off).
     search_mmr_lambda: float = 0.7
+    # Drop repeat listings (same title + first author) and multi-book sets from
+    # search results; the candidate pool backfills the freed slots.
+    search_dedupe_enabled: bool = True
 
     # Document chat — limits
     document_max_file_size_mb: int = 20

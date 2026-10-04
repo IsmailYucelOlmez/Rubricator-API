@@ -5,6 +5,7 @@ from qdrant_client.http import models as qmodels
 
 from app.core.config import settings
 from app.core.mmr import mmr_select
+from app.core.result_dedup import drop_duplicates_and_bundles
 from app.data.datasources.gemini import GeminiEmbeddingClient
 from app.data.datasources.qdrant import fetch_all_catalog_isbns, get_qdrant_client, isbn_to_point_id
 from app.data.repositories.book_catalog_repository import parse_volume_id_from_thumbnail
@@ -118,11 +119,11 @@ class QdrantBookCatalogRepository:
         limit = max(limit, 1)
         adjustments = score_adjustments or {}
         use_mmr = settings.search_mmr_lambda < 1.0
-        # MMR and feedback both need a candidate pool larger than `limit`: MMR to
-        # diversify from, feedback so a voted-up book below the cutoff can move in.
-        result_limit = (
-            max(initial_k, limit) if (use_mmr or adjustments) else min(limit, initial_k)
-        )
+        # MMR, feedback and dedupe all need a candidate pool larger than `limit`: MMR
+        # to diversify from, feedback so a voted-up book below the cutoff can move in,
+        # dedupe so dropped repeats are replaced instead of shortening the results.
+        use_pool = use_mmr or adjustments or settings.search_dedupe_enabled
+        result_limit = max(initial_k, limit) if use_pool else min(limit, initial_k)
         response = self._client.query_points(
             collection_name=settings.qdrant_collection,
             query=query_vector,
@@ -148,12 +149,15 @@ class QdrantBookCatalogRepository:
         Relevance is the vector score plus any feedback adjustment (the score reported
         to clients stays the raw vector score). With MMR on and vectors present the
         pool is diversified; otherwise it is plain top-`limit` by adjusted relevance.
+        With dedupe on, repeat listings and bundles are dropped from the pool first.
         """
-        relevance = [
-            point.score + adjustments.get(str((point.payload or {}).get("isbn13")), 0.0)
-            for point in points
-        ]
-        by_relevance = sorted(range(len(points)), key=lambda i: relevance[i], reverse=True)
+        def adjusted(point: Any) -> float:
+            isbn = str((point.payload or {}).get("isbn13"))
+            return point.score + adjustments.get(isbn, 0.0)
+
+        points = sorted(points, key=adjusted, reverse=True)
+        if settings.search_dedupe_enabled:
+            points = drop_duplicates_and_bundles(points, lambda point: point.payload or {}, limit)
 
         vectors = [point.vector for point in points]
         can_diversify = (
@@ -162,8 +166,9 @@ class QdrantBookCatalogRepository:
             and all(isinstance(vector, list) for vector in vectors)
         )
         if not can_diversify:
-            return [points[i] for i in by_relevance[:limit]]
+            return points[:limit]
 
+        relevance = [adjusted(point) for point in points]
         picked = mmr_select(vectors, relevance, limit, settings.search_mmr_lambda)
         return [points[i] for i in picked]
 
