@@ -16,6 +16,19 @@ pip install -r requirements.txt
 cp .env.example .env     # fill GOOGLE_API_KEY, SUPABASE_*, API_KEY
 ```
 
+For development and tests: `pip install -r requirements-dev.txt`.
+
+### Dependencies
+
+`requirements.txt` is a generated lock file; edit `requirements.in` and regenerate it
+(needs [uv](https://docs.astral.sh/uv/), only for this step):
+
+```bash
+uv pip compile requirements.in --universal --python-version 3.12 -o requirements.txt
+```
+
+Existing pins are kept. To upgrade one package, add `--upgrade-package <name>`.
+
 ## Run locally
 
 ```bash

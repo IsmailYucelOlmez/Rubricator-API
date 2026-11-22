@@ -1,0 +1,20 @@
+# Direct runtime dependencies. requirements.txt is generated from this file:
+#   uv pip compile requirements.in --universal --python-version 3.12 -o requirements.txt
+# Upgrade a single package by adding: --upgrade-package <name>
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.10.0
+pydantic-settings>=2.6.0
+langchain-google-genai>=2.0.0
+langchain-core>=0.3.0
+supabase>=2.10.0
+qdrant-client>=1.19.0
+pandas>=2.2.0
+requests>=2.32.0
+python-dotenv>=1.0.0
+# Uploaded PDFs are untrusted input; 6.21.4 is the first release without known advisories.
+pypdf>=6.21.4,<7
+ebooklib>=0.18
+beautifulsoup4>=4.12.0
+langchain-text-splitters>=0.3.0
+python-multipart>=0.0.9
