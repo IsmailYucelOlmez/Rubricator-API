@@ -1,10 +1,20 @@
 import math
+import re
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 
 from fastapi import HTTPException, Request
+
+# The Supabase edge function (the only caller in production) authenticates the
+# end user and forwards the verified id here. Every request therefore arrives
+# from that function's egress IP, so an IP-keyed limit would be one bucket shared
+# by all users. Trust is anchored in the API key: only the edge function has it.
+USER_ID_HEADER = "x-user-id"
+_USER_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 
 
 class SlidingWindowRateLimiter:
@@ -58,11 +68,26 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def forwarded_user_id(request: Request) -> str | None:
+    """The account id forwarded by the edge function, or None if absent or malformed.
+
+    Only meaningful on routes that have already checked the API key.
+    """
+    user_id = (request.headers.get(USER_ID_HEADER) or "").strip()
+    return user_id.lower() if _USER_ID_RE.match(user_id) else None
+
+
 def rate_limit(limiter: SlidingWindowRateLimiter) -> Callable[[Request], None]:
-    """FastAPI dependency that answers 429 (with Retry-After) once a client IP is over the limit."""
+    """FastAPI dependency that answers 429 (with Retry-After) once a caller is over the limit.
+
+    The caller is the forwarded account, or the client IP when there is none.
+    Declare it after the API key check, which is what makes the account id trustworthy.
+    """
 
     def dependency(request: Request) -> None:
-        retry_after = limiter.hit(f"ip:{client_ip(request)}")
+        user_id = forwarded_user_id(request)
+        key = f"user:{user_id}" if user_id else f"ip:{client_ip(request)}"
+        retry_after = limiter.hit(key)
         if retry_after is not None:
             raise HTTPException(
                 status_code=429,

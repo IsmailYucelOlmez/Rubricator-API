@@ -164,6 +164,50 @@ def test_description_generation_is_rate_limited(trbooks, monkeypatch, clock):
     assert codes == [200, 429]
 
 
+USER_A = "aaaaaaaa-1111-4111-8111-111111111111"
+USER_B = "bbbbbbbb-2222-4222-8222-222222222222"
+
+
+def test_searches_are_limited_per_forwarded_account(semantic, monkeypatch, clock):
+    monkeypatch.setattr(settings, "search_max_requests_per_minute", 1)
+    client = _app(semantic.router)
+    codes = [
+        client.post(
+            "/api/v1/semantic/search", json={"query": "detective novel"}, headers={"X-User-Id": user}
+        ).status_code
+        for user in (USER_A, USER_B, USER_A.upper())
+    ]
+    assert codes == [200, 200, 429]
+
+
+def test_descriptions_are_limited_per_forwarded_account(trbooks, monkeypatch, clock):
+    monkeypatch.setattr(settings, "description_max_requests_per_minute", 1)
+    client = _app(trbooks.router)
+    body = {"title": "Tutunamayanlar", "author": "Oğuz Atay", "isbn": "9789754700114"}
+    codes = [
+        client.post(
+            "/api/v1/trbooks/generate-description", json=body, headers={"X-User-Id": user}
+        ).status_code
+        for user in (USER_A, USER_B, USER_A)
+    ]
+    assert codes == [200, 200, 429]
+
+
+def test_malformed_account_ids_share_the_ip_budget(clock):
+    client = _client(limit=1)
+    codes = [
+        client.get("/limited", headers={"X-User-Id": value}).status_code
+        for value in ("junk-1", "junk-2")
+    ]
+    assert codes == [200, 429]
+
+
+def test_account_budget_is_separate_from_the_ip_budget(clock):
+    client = _client(limit=1)
+    assert client.get("/limited").status_code == 200
+    assert client.get("/limited", headers={"X-User-Id": USER_A}).status_code == 200
+
+
 def test_rejected_api_key_does_not_use_up_the_budget(semantic, monkeypatch, clock):
     monkeypatch.setattr(settings, "api_key", "secret")
     monkeypatch.setattr(settings, "search_max_requests_per_minute", 1)
