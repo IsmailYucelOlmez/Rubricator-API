@@ -1,5 +1,5 @@
 import logging
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 import requests
 
@@ -18,6 +18,8 @@ ALLOWED_HOSTS = {
     "www.dr.com.tr",
     "dr.com.tr",
 }
+HTTPS_PORT = 443
+MAX_REDIRECTS = 5
 TIMEOUT_SECONDS = 15
 
 _BASE_HEADERS = {
@@ -31,15 +33,30 @@ _BASE_HEADERS = {
 
 
 class DisallowedHostError(ValueError):
-    """Raised when the requested URL's host isn't on the allowlist."""
+    """Raised when a requested or redirected-to URL isn't on the allowlist."""
 
 
-def is_allowed(url: str) -> bool:
+def _allowed_target(url: str) -> str:
+    """Returns the normalized URL to request, or raises [DisallowedHostError].
+
+    The check runs on the URL as requests will send it, and that same string is
+    what gets fetched, so validation and connection can't disagree on the host.
+    """
     try:
-        parsed = urlparse(url)
-    except ValueError:
-        return False
-    return parsed.scheme == "https" and parsed.hostname in ALLOWED_HOSTS
+        target = requests.Request("GET", url).prepare().url or ""
+        parts = urlsplit(target)
+        allowed = (
+            parts.scheme == "https"
+            and parts.hostname in ALLOWED_HOSTS
+            and parts.port in (None, HTTPS_PORT)
+            and parts.username is None
+        )
+    except (ValueError, requests.RequestException) as error:
+        raise DisallowedHostError("URL is not valid for relay") from error
+    if not allowed:
+        # No URL in the message: for a redirect it was chosen by the upstream, not the caller.
+        raise DisallowedHostError("Host not allowed for relay")
+    return target
 
 
 def fetch(url: str) -> tuple[int, str]:
@@ -47,14 +64,26 @@ def fetch(url: str) -> tuple[int, str]:
 
     Never raises for a non-2xx upstream response — callers (the Deno
     scrape-tr-books function) decide what a given status code means, mirroring
-    how it already handles a direct fetch. Raises [DisallowedHostError] for a
-    URL outside [ALLOWED_HOSTS], and lets network-level exceptions
-    (timeout, connection error) propagate as-is.
+    how it already handles a direct fetch. Redirects are followed by hand so
+    every hop passes the allowlist. Raises [DisallowedHostError] for a URL or
+    redirect outside it, and lets network-level exceptions (timeout,
+    connection error, too many redirects) propagate as-is.
     """
-    parsed = urlparse(url)
-    if not is_allowed(url):
-        raise DisallowedHostError(f"Host not allowed for relay: {url}")
-
-    headers = {**_BASE_HEADERS, "Referer": f"{parsed.scheme}://{parsed.hostname}/"}
-    response = requests.get(url, headers=headers, timeout=TIMEOUT_SECONDS)
-    return response.status_code, response.text
+    target = _allowed_target(url)
+    # A session, so cookies set along a redirect chain reach the next hop.
+    with requests.Session() as session:
+        for _ in range(MAX_REDIRECTS + 1):
+            headers = {**_BASE_HEADERS, "Referer": f"https://{urlsplit(target).hostname}/"}
+            try:
+                response = session.get(
+                    target, headers=headers, timeout=TIMEOUT_SECONDS, allow_redirects=False
+                )
+            except requests.RequestException:
+                raise
+            except ValueError as error:
+                # requests parses Location even when not following it; a malformed one raises here.
+                raise DisallowedHostError("Redirect target is not valid") from error
+            if response.next is None:
+                return response.status_code, response.text
+            target = _allowed_target(response.next.url or "")
+    raise requests.TooManyRedirects(f"More than {MAX_REDIRECTS} redirects")
