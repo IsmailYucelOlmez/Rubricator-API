@@ -35,6 +35,9 @@ Existing pins are kept. To upgrade one package, add `--upgrade-package <name>`.
 uvicorn app.main:app --reload --port 8000
 ```
 
+The Docker image sets `ENVIRONMENT=production`, so it refuses to start without `API_KEY`.
+To run the image locally without a key, pass `-e ENVIRONMENT=development`.
+
 ## Import catalog
 
 Copy `books_with_emotions.csv` from the source recommender project, then:

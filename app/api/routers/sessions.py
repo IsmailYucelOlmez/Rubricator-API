@@ -1,5 +1,4 @@
 import logging
-import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -10,13 +9,13 @@ from fastapi import (
     File,
     HTTPException,
     Request,
-    Security,
     UploadFile,
     status,
 )
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.api.auth import verify_api_key
 from app.core.config import settings
+from app.core.rate_limit import client_ip, forwarded_user_id
 from app.data.session_store import get_session_store
 from app.domain.document_chat_service import DocumentChatService, SessionNotReadyError
 from app.models.schemas import (
@@ -31,18 +30,8 @@ from app.models.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["document-chat"])
-_bearer = HTTPBearer(auto_error=False)
 _chat_service = DocumentChatService()
 _session_times: dict[str, list[datetime]] = defaultdict(list)
-
-# The Supabase edge function (the only caller in production) authenticates the
-# end user and forwards the verified id here. Every request therefore arrives
-# from that function's egress IP, so an IP-keyed limit would be one bucket shared
-# by all users. Trust is anchored in the API key: only the edge function has it.
-USER_ID_HEADER = "x-user-id"
-_USER_ID_RE = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-)
 
 PDF_MAGIC = b"%PDF"
 EPUB_MIME_TYPES = {
@@ -51,15 +40,6 @@ EPUB_MIME_TYPES = {
     "application/octet-stream",
 }
 PDF_MIME_TYPES = {"application/pdf", "application/octet-stream"}
-
-
-def _verify_api_key(
-    credentials: HTTPAuthorizationCredentials | None = Security(_bearer),
-) -> None:
-    if not settings.api_key:
-        return
-    if credentials is None or credentials.credentials != settings.api_key:
-        raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
 def _detect_format(filename: str, content_type: str | None, data: bytes) -> str | None:
@@ -83,15 +63,14 @@ def _rate_limit_subject(request: Request) -> tuple[str, int, str]:
     Prefers the account id forwarded by the edge function; falls back to the
     caller's IP for requests without a (well-formed) id, e.g. direct calls.
     """
-    user_id = (request.headers.get(USER_ID_HEADER) or "").strip()
-    if _USER_ID_RE.match(user_id):
+    user_id = forwarded_user_id(request)
+    if user_id:
         return (
-            f"user:{user_id.lower()}",
+            f"user:{user_id}",
             settings.document_max_sessions_per_user_hour,
             "account",
         )
-    host = request.client.host if request.client else "unknown"
-    return f"ip:{host}", settings.document_max_sessions_per_ip_hour, "IP address"
+    return f"ip:{client_ip(request)}", settings.document_max_sessions_per_ip_hour, "IP address"
 
 
 def _check_rate_limit(key: str, limit: int, label: str) -> None:
@@ -119,7 +98,7 @@ async def create_session(
     request: Request,
     background_tasks: BackgroundTasks,
     file: UploadFile | None = File(None),
-    _: None = Depends(_verify_api_key),
+    _: None = Depends(verify_api_key),
 ) -> CreateSessionResponse:
     if not settings.google_api_key:
         raise HTTPException(status_code=503, detail="Embedding service is not configured")
@@ -193,7 +172,7 @@ async def create_session(
 def chat_with_session(
     session_id: str,
     body: ChatRequest,
-    _: None = Depends(_verify_api_key),
+    _: None = Depends(verify_api_key),
 ) -> ChatResponse:
     if not settings.google_api_key:
         raise HTTPException(status_code=503, detail="Embedding service is not configured")
@@ -230,7 +209,7 @@ def chat_with_session(
 @router.get("/sessions/{session_id}", response_model=SessionStatusResponse)
 def get_session_status(
     session_id: str,
-    _: None = Depends(_verify_api_key),
+    _: None = Depends(verify_api_key),
 ) -> SessionStatusResponse:
     session = _chat_service.get_session(session_id)
     if session is None:
@@ -260,7 +239,7 @@ def get_session_status(
 @router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_session(
     session_id: str,
-    _: None = Depends(_verify_api_key),
+    _: None = Depends(verify_api_key),
 ) -> None:
     if not _chat_service.delete_session(session_id):
         raise HTTPException(status_code=404, detail="Session not found or expired")
