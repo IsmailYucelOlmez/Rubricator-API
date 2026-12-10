@@ -2,6 +2,10 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# The image is for deployments: without API_KEY it must refuse to start.
+# Override with -e ENVIRONMENT=development to run it locally without a key.
+ENV ENVIRONMENT=production
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 

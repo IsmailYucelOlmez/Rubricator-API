@@ -1,8 +1,8 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Security
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import APIRouter, Depends, HTTPException
 
+from app.api.auth import verify_api_key
 from app.core.config import settings
 from app.core.rate_limit import SlidingWindowRateLimiter, rate_limit
 from app.domain.description_generator import TrbookDescriptionGenerator
@@ -11,24 +11,14 @@ from app.models.schemas import TrbookDescriptionRequest, TrbookDescriptionRespon
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["trbooks"])
-_bearer = HTTPBearer(auto_error=False)
 _description_rate_limit = SlidingWindowRateLimiter(lambda: settings.description_max_requests_per_minute)
 _description_generator = TrbookDescriptionGenerator()
-
-
-def _verify_api_key(
-    credentials: HTTPAuthorizationCredentials | None = Security(_bearer),
-) -> None:
-    if not settings.api_key:
-        return
-    if credentials is None or credentials.credentials != settings.api_key:
-        raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
 @router.post("/trbooks/generate-description", response_model=TrbookDescriptionResponse)
 def generate_description(
     body: TrbookDescriptionRequest,
-    _: None = Depends(_verify_api_key),
+    _: None = Depends(verify_api_key),
     __: None = Depends(rate_limit(_description_rate_limit)),
 ) -> TrbookDescriptionResponse:
     """Used by the Flutter "add a Turkish book" form's optional AI-description
